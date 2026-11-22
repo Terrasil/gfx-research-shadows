@@ -10,6 +10,13 @@
 #include <sstream>
 #include <stdexcept>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace shadows {
 namespace {
 constexpr std::array<const char*, methodCount> ids = {"hard", "pcf", "pcss", "arr", "geometric", "dpcf", "chs", "geometric-layered", "vsm", "csm", "esm", "arr-triangulation", "angular-rgba", "gsm"};
@@ -23,6 +30,32 @@ constexpr std::array<const char*, methodCount> labels = {"Hard shadow",
                                                          "Geometric depth bands (paired samples)",
                                                          "VSM (Gaussian moments)", "CSM (Fourier convolution)",
                                                          "ESM (exponential + fallback)", "Geometry reference (ARR triangulation)", "Multiple light view (center + 3 views)", "GSM (prefiltered geometric mean)"};
+const std::filesystem::path& dataRoot() {
+    namespace fs = std::filesystem;
+    static const auto root = [] {
+        fs::path module;
+#ifdef _WIN32
+        std::wstring filename(32768, L'\0');
+        const auto length = GetModuleFileNameW(nullptr, filename.data(), static_cast<DWORD>(filename.size()));
+        if (length > 0 && length < filename.size()) {
+            filename.resize(length);
+            module = filename;
+        }
+#elif defined(__linux__)
+        std::error_code linkError;
+        module = fs::read_symlink("/proc/self/exe", linkError);
+#endif
+        std::error_code dataError;
+        const auto folder = module.parent_path();
+        if (!folder.empty() && fs::is_directory(folder / "shaders", dataError)
+            && fs::is_regular_file(folder / "assets" / "blue_noise.png", dataError)) {
+            return folder;
+        }
+        return fs::path(GFX_SHADOWS_SOURCE_DIR);
+    }();
+    return root;
+}
+
 std::string loadSource(const std::filesystem::path& p, int depth = 0) {
     if (depth > 8)
         throw std::runtime_error("Shader include nesting exceeded");
@@ -44,7 +77,7 @@ void loadShader(gfx::research::Shader& target,
                 const std::string& defines = {}) {
     std::vector<gfx::research::ShaderSource> sources;
     for (auto [stage, name] : names) {
-        auto source = loadSource(std::filesystem::path(GFX_SHADOWS_SOURCE_DIR) / "shaders" / name);
+        auto source = loadSource(dataRoot() / "shaders" / name);
         if (!defines.empty())
             source.insert(source.find('\n') + 1, defines);
         sources.push_back({stage, std::move(source)});
@@ -60,6 +93,29 @@ std::vector<float> readTexture(unsigned texture, int width, int height, GLenum f
     glGetTextureImage(texture, 0, format, GL_FLOAT, GLsizei(v.size() * sizeof(float)), v.data());
     return v;
 }
+
+void checkGpuError(const char* phase) {
+    const auto error = glGetError();
+    if (error == GL_NO_ERROR) return;
+    std::ostringstream message;
+    message << phase << ": OpenGL error 0x" << std::hex << error;
+    if (error == GL_CONTEXT_LOST) message << " (graphics context lost)";
+    if (error == GL_OUT_OF_MEMORY) message << " (out of GPU memory)";
+    throw std::runtime_error(message.str());
+}
+
+struct ScopedReferenceScissor {
+    GLint box[4]{};
+    GLboolean enabled = glIsEnabled(GL_SCISSOR_TEST);
+    ScopedReferenceScissor() {
+        glGetIntegerv(GL_SCISSOR_BOX, box);
+        glEnable(GL_SCISSOR_TEST);
+    }
+    ~ScopedReferenceScissor() {
+        glScissor(box[0], box[1], box[2], box[3]);
+        if (!enabled) glDisable(GL_SCISSOR_TEST);
+    }
+};
 } // namespace
 void applySoftPackedPreset(Settings& s) {
     s.packedIntervals = true;
@@ -434,6 +490,7 @@ std::uint64_t samplingTextureBytes(Method method, const Settings& settings) {
 }
 Renderer::Renderer() = default;
 Renderer::~Renderer() {
+    if (renderQueries_[0]) glDeleteQueries(3, renderQueries_);
     if(rgbaTexture_)glDeleteTextures(1,&rgbaTexture_);
     glDeleteTextures(4,rgbaSeparate_.data());
     if(rgbaFbo_)glDeleteFramebuffers(1,&rgbaFbo_);
@@ -495,7 +552,7 @@ void Renderer::allocateChsWeights() {
 void Renderer::prepareBlueNoise() {
     if (blueNoise_.id()) return;
     gfx::research::Texture2D source;
-    const auto path=std::filesystem::path(GFX_SHADOWS_SOURCE_DIR)/"assets"/"blue_noise.png";
+    const auto path=dataRoot() / "assets" / "blue_noise.png";
     if (!source.load(path,false,false)||source.width()!=2048||source.height()!=2048)
         throw std::runtime_error("Expected the supplied 2048x2048 blue-noise PNG: "+path.string());
     // Reuse the base image loader; retain only the scalar R channel on the GPU.
@@ -1440,11 +1497,56 @@ void Renderer::maps(Method method, int dropped) {
         glBindImageTexture(0,0,0,GL_TRUE,0,GL_READ_WRITE,GL_R32UI);
     }
 }
-void Renderer::shadow(Method method, int dropped, bool oracle) {
+void Renderer::waitForGpu(const char* phase) const {
+    checkGpuError(phase);
+    const GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) {
+        checkGpuError(phase);
+        throw std::runtime_error(std::string(phase) + ": could not create GPU fence");
+    }
+    const GLenum status = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 8'000'000'000ull);
+    glDeleteSync(fence);
+    checkGpuError(phase);
+    if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
+        throw std::runtime_error(std::string(phase) + ": GPU did not complete the submitted work");
+}
+
+double Renderer::drawReferenceBatch(bool timed) {
+    if (timed) glQueryCounter(renderQueries_[0], GL_TIMESTAMP);
+    fullscreen_.draw();
+    if (timed) glQueryCounter(renderQueries_[1], GL_TIMESTAMP);
+    waitForGpu("ARR draw");
+    if (!timed) return 0;
+    GLuint64 begin = 0, end = 0;
+    glGetQueryObjectui64v(renderQueries_[0], GL_QUERY_RESULT, &begin);
+    glGetQueryObjectui64v(renderQueries_[1], GL_QUERY_RESULT, &end);
+    checkGpuError("ARR timestamps");
+    if (!begin || end < begin) throw std::runtime_error("Invalid ARR timestamps");
+    return double(end - begin) * 1e-6;
+}
+
+double Renderer::drawReferenceTiles(int pixelsPerTile, bool timed) {
+    // Keep the full viewport and G-buffer coordinates. Scissoring changes only
+    // which pixels a draw evaluates; every pixel still uses all configured rays.
+    const ScopedReferenceScissor restoreScissor;
+    const int width = settings_.width, height = settings_.height;
+    const int tileWidth = std::min(width, pixelsPerTile);
+    const int tileHeight = std::max(1, pixelsPerTile / tileWidth);
+    double milliseconds = 0;
+    for (int y = 0; y < height; y += tileHeight)
+        for (int x = 0; x < width; x += tileWidth) {
+            glScissor(x, y, std::min(tileWidth, width - x), std::min(tileHeight, height - y));
+            milliseconds += drawReferenceBatch(timed);
+        }
+    return milliseconds;
+}
+
+double Renderer::shadow(Method method, int dropped, bool oracle, int referenceTilePixels, bool timedTiles) {
     glViewport(0, 0, settings_.width, settings_.height);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
-    if(method==Method::AngularRgba){rgbaShadow();return;}
+    if(method==Method::AngularRgba){rgbaShadow();return 0;}
+    double tiledMilliseconds = 0;
     if (isAngularRayMethod(method)) {
         const int smoothing=oracle?0:angularSmoothing(method,settings_);
         const bool accumulate=smoothing!=0;
@@ -1460,7 +1562,8 @@ void Renderer::shadow(Method method, int dropped, bool oracle) {
         program.set_float("uTriRadius",settings_.triRadius);
         program.set_float("uTriRotation",glm::radians(settings_.triRotation));
         if(method==Method::Reference)glBindBufferBase(GL_SHADER_STORAGE_BUFFER,7,angularDirections_);
-        fullscreen_.draw();
+        if (referenceTilePixels > 0) tiledMilliseconds = drawReferenceTiles(referenceTilePixels, timedTiles);
+        else fullscreen_.draw();
         if(accumulate){
             result_.bind();const GLenum attachment=GL_COLOR_ATTACHMENT0;
             glNamedFramebufferDrawBuffers(result_.id(),1,&attachment);
@@ -1469,7 +1572,8 @@ void Renderer::shadow(Method method, int dropped, bool oracle) {
             resolveShader_.set_int("uArrSmoothing",smoothing);
             resolveShader_.set_float("uArrSmoothingRadius",settings_.arrSmoothingRadius);
             glBindTextureUnit(0,accum_.color());glBindTextureUnit(1,gbuffer_.depth());glBindTextureUnit(2,gbuffer_.color(1));
-            fullscreen_.draw();
+            if (referenceTilePixels > 0) tiledMilliseconds += drawReferenceBatch(timedTiles);
+            else fullscreen_.draw();
         }
     } else {
         result_.bind();
@@ -1514,12 +1618,14 @@ void Renderer::shadow(Method method, int dropped, bool oracle) {
         shadowShader.set_float("uExtent", 14);
         shadowShader.set_float("uDepthBias", settings_.depthBias);
         shadowShader.set_float("uMaxRadiusWorld", settings_.maxRadiusWorld);
+        shadowShader.set_float("uArithmeticPcssScale", settings_.arithmeticPcssScale);
         shadowShader.set_float("uFixedPcfRadius", settings_.fixedPcfRadius);
         shadowShader.set_float("uDpcfRadius", settings_.dpcfRadius);
         shadowShader.set_float("uDpcfRatioScale", settings_.dpcfRatioScale);
         shadowShader.set_float("uChsSunSize", settings_.chsSunSize);
         fullscreen_.draw();
     }
+    return tiledMilliseconds;
 }
 Timing Renderer::render(Method method, int dropped, bool timed, bool oracle) {
     lastMethod_ = method;
@@ -1542,27 +1648,36 @@ Timing Renderer::render(Method method, int dropped, bool timed, bool oracle) {
         (void)shadowProgram(method); // compilation stays outside GPU timing scopes
     if (usesPrefilter(method))
         preparePrefilter(method);
-    Timing result;
-    unsigned q[3] = {};
-    if (timed) {
-        glCreateQueries(GL_TIMESTAMP, 3, q);
-        glQueryCounter(q[0], GL_TIMESTAMP);
+    int referenceTilePixels = 0;
+    if (method == Method::Reference && !scene_.isStress()) {
+        const auto rays = oracle ? settings_.referenceSamples : angularSamples(method, settings_);
+        const auto testsPerPixel = std::uint64_t(std::max(1, rays)) * std::max(1, scene_.casterCount());
+        const auto pixelsPerDraw = std::max<std::uint64_t>(1, maxReferenceRayBoxTestsPerDraw / testsPerPixel);
+        if (std::uint64_t(settings_.width) * settings_.height > pixelsPerDraw)
+            referenceTilePixels = int(pixelsPerDraw);
     }
+    Timing result;
+    if (timed && !renderQueries_[0]) {
+        glCreateQueries(GL_TIMESTAMP, 3, renderQueries_);
+        checkGpuError("Allocating render timestamps");
+    }
+    const bool timedWhole = timed && referenceTilePixels == 0;
+    if (timedWhole) glQueryCounter(renderQueries_[0], GL_TIMESTAMP);
     maps(method, dropped);
     if (usesPrefilter(method))
         prefilter(method);
-    if (timed)
-        glQueryCounter(q[1], GL_TIMESTAMP);
-    shadow(method, dropped, oracle);
+    if (timedWhole) glQueryCounter(renderQueries_[1], GL_TIMESTAMP);
+    result.shadowMs = shadow(method, dropped, oracle, referenceTilePixels, timed && !timedWhole);
     if(usesResultBlend(method,settings_)&&!oracle)blendResult();
-    if (timed) {
-        glQueryCounter(q[2], GL_TIMESTAMP);
+    if (timedWhole) {
+        glQueryCounter(renderQueries_[2], GL_TIMESTAMP);
         GLuint64 t[3] = {};
         for (int i = 0; i < 3; ++i)
-            glGetQueryObjectui64v(q[i], GL_QUERY_RESULT, &t[i]);
+            glGetQueryObjectui64v(renderQueries_[i], GL_QUERY_RESULT, &t[i]);
+        checkGpuError("Render timestamps");
+        if (!t[0] || t[1] < t[0] || t[2] < t[1]) throw std::runtime_error("Invalid render timestamps");
         result.mapMs = double(t[1] - t[0]) * 1e-6;
         result.shadowMs = double(t[2] - t[1]) * 1e-6;
-        glDeleteQueries(3, q);
     }
     return result;
 }

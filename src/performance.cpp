@@ -18,7 +18,8 @@ double middle(std::vector<double> values) {
 void performanceManifest(const Options& o, const std::vector<int>& counts, int cases, bool completed) {
     const std::string gpu = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
     std::ofstream out(o.output / "run_manifest.json");
-    out << "{\n\"version\":\"0.31.0\",\"experiment_kind\":\"performance\",\"profile\":\"stress\","
+    out << "{\n\"version\":\"0.31.0\",\"app_version\":" << std::quoted(GFX_SHADOWS_APP_VERSION)
+        << ",\"experiment_kind\":\"performance\",\"profile\":\"stress\","
         << "\n\"completed\":" << (completed ? "true" : "false") << ",\"expected_cases\":" << cases
         << ",\n\"gpu\":" << std::quoted(gpu) << ",\"software_renderer\":"
         << (gpu.find("llvmpipe") != std::string::npos || gpu.find("softpipe") != std::string::npos ? "true" : "false")
@@ -89,16 +90,17 @@ void performanceManifest(const Options& o, const std::vector<int>& counts, int c
 }
 } // namespace
 
-void runStressBenchmark(Renderer& renderer, const Options& o) {
+ExperimentRun beginStressBenchmark(Renderer& renderer, Options o) {
     const auto counts = o.objectCounts.empty() ? std::vector<int>{o.settings.stressObjects} : o.objectCounts;
     std::vector<Method> methods;
     if (o.method == "all") {
         for (int i = 0; i < methodCount; ++i) methods.push_back(Method(i));
     } else methods.push_back(parseMethod(o.method));
     std::filesystem::create_directories(o.output / "captures");
-    renderer.validateStress(o.output / "stress_gpu.csv");
     const int expected = int(counts.size() * methods.size());
     performanceManifest(o, counts, expected, false);
+    co_yield ExperimentProgress{0,static_cast<std::size_t>(expected),{},{}};
+    renderer.validateStress(o.output / "stress_gpu.csv");
     std::ofstream raw(o.output / "raw.csv"), timings(o.output / "timings.csv"), captures(o.output / "capture_manifest.csv");
     raw << "case_id,scene,method,objects,width,height,map_resolution,timing_samples,caster_base_triangles,gbuffer_cube_draws,map_cube_draws,instance_storage_bytes,map_bytes,map_storage,prefilter_passes,gbuffer_gpu_ms,map_gpu_ms,shadow_gpu_ms,total_gpu_ms,wall_ms,invalid_pixels,stress_tessellation,adaptive_tessellation,warp,angle,smoothing,filter_samples,blocker_samples,configured_sample_pattern,shared_sample_pattern,csm_terms,angular_queries,angular_smoothing,shadow_passes,angular_direction_bytes,screen_filter_bytes,tri_result_masks,tri_signed_margin,sample_pattern,blue_noise_tile_m,sampling_texture_bytes,result_blend,result_blend_radius,result_blend_sigma,result_blend_bytes,contact_guard,contact_max_gap,rgba_pcf_mode,rgba_pcf_samples,rgba_pcf_strength,rgba_pcf_radius,rgba_pcf_max_radius,rgba_shared_adaptive,rgba_shared_radius_m,rgba_moments,rgba_moment_strength,rgba_pcf_world_units,rgba_pcf_world_radius_m,rgba_mix_mode,rgba_geometric_blend,rgba_pcss_blocker_samples,rgba_pcss_mean,rgba_pcss_search_radius_m,rgba_pcss_bounds,rgba_stable_focus,multiview_storage,map_texture_count,multiview_variant,gsm_sharpness,gsm_prefilter_radius\n";
     timings << "case_id,sample,gbuffer_gpu_ms,map_gpu_ms,shadow_gpu_ms,total_gpu_ms,wall_ms\n";
@@ -170,6 +172,8 @@ void runStressBenchmark(Renderer& renderer, const Options& o) {
             raw.flush(); timings.flush(); captures.flush();
             std::cout << '[' << index << '/' << expected << "] " << count << " objects / " << methodId(method)
                       << " GPU components=" << middle(totals) << " ms\n" << std::flush;
+            if (index<expected)
+                co_yield ExperimentProgress{static_cast<std::size_t>(index),static_cast<std::size_t>(expected),"dense-stress",methodId(method)};
         }
     }
     raw.close(); timings.close(); captures.close();

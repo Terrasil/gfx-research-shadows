@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(gfx-research-shadows VERSION 0.31.0 LANGUAGES C CXX)
+project(gfx-research-shadows VERSION 0.31.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,6 +44,7 @@ if(UNIX AND NOT APPLE)
     target_compile_definitions(gfx-research-shadows PRIVATE GFX_SHADOWS_HAS_EGL_HEADLESS=1)
 endif()
 target_compile_definitions(gfx-research-shadows PRIVATE
+    GFX_SHADOWS_APP_VERSION="${PROJECT_VERSION}"
     GFX_SHADOWS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     GFX_SHADOWS_BASE_REVISION="${GFX_SHADOWS_ACTUAL_BASE_REVISION}"
     GFX_SHADOWS_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
@@ -56,6 +57,9 @@ if(MSVC)
 else()
     target_compile_options(gfx-research-shadows PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+install(TARGETS gfx-research-shadows RUNTIME DESTINATION .)
+install(DIRECTORY assets shaders DESTINATION .)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(shadows-geometry-tests tests/test_geometry.cpp)

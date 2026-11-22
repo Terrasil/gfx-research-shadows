@@ -2,6 +2,7 @@
 #include <gfx/research/application.hpp>
 #include <glad/gl.h>
 #include <imgui.h>
+#include <chrono>
 #include <iostream>
 #include <type_traits>
 #include <shadows/camera.hpp>
@@ -68,7 +69,7 @@ class ShadowsApplication final : public gfx::research::Application {
   private:
     static gfx::research::AppConfig config(const shadows::Options& o) {
         gfx::research::AppConfig c;
-        c.title = "gfx-research-shadows";
+        c.title = "gfx-research-shadows " GFX_SHADOWS_APP_VERSION;
         c.width = o.benchmark ? 640 : o.settings.width;
         c.height = o.benchmark ? 360 : o.settings.height;
         c.vsync = false;
@@ -109,6 +110,10 @@ class ShadowsApplication final : public gfx::research::Application {
             close();
             return;
         }
+        if (experiment_) {
+            advanceExperiment(frame);
+            return;
+        }
         try {
             updateCamera(frame);
             auto settings = options_.settings;
@@ -144,12 +149,132 @@ class ShadowsApplication final : public gfx::research::Application {
             close();
         }
     }
+    void startExperiment(shadows::Options test, std::string_view label, std::string_view folder) {
+        try {
+            namespace fs = std::filesystem;
+            const auto now = std::chrono::system_clock::now().time_since_epoch();
+            const auto stamp = std::chrono::duration_cast<std::chrono::microseconds>(now).count();
+            const auto root = fs::absolute(options_.output == "results/manual" ? fs::path{"results"} : options_.output);
+            const auto output = root / (std::string(folder) + '-' + std::to_string(stamp));
+            if (!fs::create_directories(output))
+                throw std::runtime_error("Could not reserve a new results folder.");
+            test.output = output;
+            const auto path = output.u8string();
+            experimentPath_.assign(path.begin(),path.end());
+            experimentLabel_ = label;
+            experimentMessage_ = "Preparing measurement.";
+            experiment_ = shadows::beginExperiment(renderer_,test);
+        } catch (const std::exception& e) {
+            experimentMessage_ = e.what();
+        }
+    }
+
+    void advanceExperiment(const gfx::research::FrameInfo& frame) {
+        bool showResult=false;
+        try {
+            if (experiment_.advance()) {
+                showResult=!experiment_.progress().scene.empty();
+            } else {
+                experiment_.reset();
+                experimentMessage_ = "Completed.";
+            }
+        } catch (const std::exception& e) {
+            experiment_.reset();
+            experimentMessage_ = std::string("Experiment failed. ") + e.what();
+        }
+        gfx::research::Framebuffer::bind_default();
+        if (showResult) {
+            renderer_.display(frame.width,frame.height,0);
+        } else {
+            glViewport(0,0,frame.width,frame.height);
+            glClearColor(0.08f,0.10f,0.13f,1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        }
+    }
+
+    void testsTab() {
+        if (experiment_) {
+            ImGui::TextUnformatted(experimentLabel_.c_str());
+            const auto& progress=experiment_.progress();
+            if (progress.total) {
+                ImGui::ProgressBar(static_cast<float>(progress.completed)/progress.total,{-1,0});
+                ImGui::Text("%zu / %zu",progress.completed,progress.total);
+            }
+            if (!progress.scene.empty())
+                ImGui::Text("%.*s / %.*s",int(progress.scene.size()),progress.scene.data(),
+                    int(progress.method.size()),progress.method.data());
+            if (!progress.phase.empty())
+                ImGui::Text("%.*s %zu / %zu", int(progress.phase.size()), progress.phase.data(),
+                            progress.samplesDone, progress.samplesTotal);
+            if (ImGui::Button("Stop benchmark",{-1,0})) {
+                experiment_.reset();
+                experimentMessage_ = "Stopped. Partial measurements were saved.";
+            }
+        } else {
+            using Profile=shadows::SuiteProfile;
+            ImGui::SeparatorText("Shadow comparisons");
+            const auto suite = [&](const char* label, Profile profile, const char* folder) {
+                if (!ImGui::Button(label,{-1,0})) return;
+                shadows::Options test;
+                shadows::applySuiteProfile(test,profile);
+                startExperiment(std::move(test),label,folder);
+            };
+            suite("Run publication test", Profile::full, "shadows-publication");
+            suite("Run quick suite", Profile::quick, "shadows-quick");
+            suite("Run smoke test", Profile::smoke, "shadows-smoke");
+
+            ImGui::SeparatorText("PCSS arithmetic vs geometric");
+            const auto pcss = [&](const char* label, const char* profile) {
+                if (!ImGui::Button(label,{-1,0})) return;
+                shadows::Options test;
+                test.pcssStudy=profile;
+                startExperiment(std::move(test),label,std::string("pcss-")+profile);
+            };
+            pcss("Run PCSS publication test", "paper");
+            pcss("Run PCSS quick suite", "quick");
+            pcss("Run PCSS smoke test", "smoke");
+
+            const bool stressScene=shadows::sceneIds().at(static_cast<std::size_t>(scene_))=="dense-stress";
+            if (stressScene && ImGui::Button("Run stress benchmark for current method",{-1,0})) {
+                auto test=options_;
+                test.scene="dense-stress";
+                test.performanceOnly=true;
+                test.method=shadows::methodId(shadows::Method(method_));
+                test.settings.analyticMaps=false;
+                camera_.apply(test.settings);
+                startExperiment(std::move(test),"Stress benchmark","shadows-stress");
+            }
+        }
+        if (!experimentMessage_.empty()) ImGui::TextWrapped("%s",experimentMessage_.c_str());
+        if (!experimentPath_.empty()) {
+            ImGui::SeparatorText("Output");
+            ImGui::TextWrapped("%s",experimentPath_.c_str());
+            if (ImGui::Button("Copy output path")) ImGui::SetClipboardText(experimentPath_.c_str());
+        }
+    }
+
     void on_gui(const gfx::research::FrameInfo&) override {
         if (options_.benchmark)
             return;
-        ImGui::SetNextWindowSize(ImVec2(430, 640), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(440, 400), ImVec2(1000, 1400));
-        ImGui::Begin("Shadow research");
+        const auto* viewport=ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos({viewport->WorkPos.x+12,viewport->WorkPos.y+12},ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize({448,std::min(800.0f,std::max(320.0f,viewport->WorkSize.y-24))},ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSizeConstraints({380,320},{650,std::max(320.0f,viewport->WorkSize.y-24)});
+        if (!ImGui::Begin("Shadow Research " GFX_SHADOWS_APP_VERSION "###Shadow Research")) {
+            ImGui::End();
+            return;
+        }
+        if (experiment_) {
+            if (ImGui::BeginTabBar("Sections")) {
+                if (ImGui::BeginTabItem("Tests",nullptr,ImGuiTabItemFlags_SetSelected)) {
+                    testsTab();
+                    ImGui::EndTabItem();
+                }
+                ImGui::EndTabBar();
+            }
+            ImGui::End();
+            return;
+        }
         const char* groups[]={"Basic","PCSS","Filtered maps","Multiple light view","Geometry reference"};
         const std::array<std::vector<int>,5> order={{{0,1},{2,4,7,5,6},{8,9,10,13},{12},{3,11}}};
         int group=0;
@@ -177,6 +302,8 @@ class ShadowsApplication final : public gfx::research::Application {
             }
             ImGui::EndCombo();
         }
+        if (ImGui::BeginTabBar("Sections")) {
+        if (ImGui::BeginTabItem("Scene")) {
         if(ImGui::CollapsingHeader("Scene and population",ImGuiTreeNodeFlags_DefaultOpen)){
         const auto ids = shadows::sceneIds();
         if (ImGui::BeginCombo("Scene", ids.at(std::size_t(scene_)).c_str())) {
@@ -203,6 +330,7 @@ class ShadowsApplication final : public gfx::research::Application {
             ImGui::TextWrapped("Both ARR methods test the full procedural population. Cost grows with object count and query budget. Analytic diagnostic maps remain limited to 32 objects.");
         }
         }
+        ImGui::EndTabItem(); }
         const auto ids = shadows::sceneIds();
         const bool stress = ids[std::size_t(scene_)] == "dense-stress";
         const auto method = shadows::Method(method_);
@@ -214,6 +342,7 @@ class ShadowsApplication final : public gfx::research::Application {
         if (view_ >= viewsCount)
             view_ = 0;
         ImGui::Combo("View", &view_, views, viewsCount);
+        if (ImGui::BeginTabItem("Shadow")) {
         if(ImGui::CollapsingHeader("Light and projection",ImGuiTreeNodeFlags_DefaultOpen)){
         sliderFloatSteps("Sun angular radius (degrees)", &options_.settings.angle, 0.1f, 5.0f, 0.1f);
         sliderFloatSteps("NDC warp strength", &options_.settings.warp, 0, 16);
@@ -470,6 +599,8 @@ class ShadowsApplication final : public gfx::research::Application {
             if(ImGui::CollapsingHeader("PCSS sampling",ImGuiTreeNodeFlags_DefaultOpen)){
             sliderIntSteps("Filter samples", &options_.settings.filterSamples, 1, 256);
             sliderIntSteps("Blocker samples", &options_.settings.blockerSamples, 1, 256);
+            sliderFloatSteps("Arithmetic PCSS radius scale", &options_.settings.arithmeticPcssScale, 0.25f, 1.25f, 0.05f);
+            ImGui::TextDisabled("Control for PCSS only. Geometric PCSS is unchanged.");
             const char* patterns[] = {"Vogel", "Random disk", "Stratified random disk", "Vogel + blue noise (world)"};
             int pattern = shadows::effectiveSamplePattern(method, options_.settings);
             if (ImGui::Combo("PCSS sample pattern", &pattern, patterns, 4)) {
@@ -553,6 +684,8 @@ class ShadowsApplication final : public gfx::research::Application {
         ImGui::Checkbox("Rotate sample pattern", &options_.settings.rotateSamples);
         ImGui::EndDisabled();
         }
+        ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Camera")) {
         if(ImGui::CollapsingHeader("Camera and capture",ImGuiTreeNodeFlags_DefaultOpen)){
         sliderIntSteps("Camera preset", &options_.settings.camera, 0, 1);
         if (ImGui::Button("Reset camera (R)"))
@@ -561,6 +694,11 @@ class ShadowsApplication final : public gfx::research::Application {
             "RMB: orbit. MMB: pan. Wheel: zoom. WASD: move, Q/E: down/up, Shift: faster. P: save image.");
         if (ImGui::Button("Save clean image"))capture_=true;
         }
+        ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Tests")) {
+            testsTab();
+        ImGui::EndTabItem(); }
+        ImGui::EndTabBar(); }
         ImGui::SeparatorText("Performance");
         ImGui::Text("G-buffer GPU: %.3f ms", gbufferMilliseconds_);
         ImGui::Text("Map GPU: %.3f ms / shadow GPU: %.3f ms", mapMilliseconds_, shadowMilliseconds_);
@@ -595,6 +733,8 @@ class ShadowsApplication final : public gfx::research::Application {
     }
     shadows::Options options_;
     shadows::Renderer renderer_;
+    ExperimentRun experiment_;
+    std::string experimentLabel_, experimentMessage_, experimentPath_;
     shadows::CameraController camera_;
     int cameraScene_ = -1, cameraPreset_ = -1;
     int method_ = int(shadows::Method::Geometric), scene_ = 2, view_ = 0, status_ = 0;

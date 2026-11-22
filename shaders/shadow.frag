@@ -20,6 +20,7 @@ layout(binding=3) uniform sampler2DArray uBasis;
 const int uMethod=SHADOW_METHOD;
 const int uChsKernel=CHS_FILTER_SIZE;
 uniform float uTanAngle,uDepthRange,uExtent,uDepthBias,uMaxRadiusWorld,uFixedPcfRadius;
+uniform float uArithmeticPcssScale;
 uniform float uDpcfRadius,uDpcfRatioScale,uChsSunSize;
 #include "map_read.glsl"
 #if ((SHADOW_METHOD == 1 || SHADOW_METHOD == 2 || SHADOW_METHOD == 4) && SHADOW_SMOOTHING > 0) || SHADOW_METHOD == 7
@@ -102,6 +103,9 @@ float pcss(vec3 light,vec2 gradient,vec2 angles,bool geometric){
     }
     if(count<=0.0)return 1.0;
     float mean=sum/count,gap=geometric?min(mean,exp(logs/count)):mean;
+    // Applied exclusively to arithmetic PCSS. The blocker set, tap pattern and
+    // geometric estimator are otherwise unchanged: this is a radius-only control.
+    if (!geometric) gap *= (uArithmeticPcssScale > 0.0 ? uArithmeticPcssScale : 1.0);
     float radius=min(gap*scale,maxRadius);
     outDiagnostic=vec4(radius*uExtent,min(mean*scale,maxRadius)*uExtent,0,1);
     float visibility=filtered(light.xy,light.z,gradient,radius,angles.y,filterKey);

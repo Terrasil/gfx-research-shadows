@@ -151,7 +151,8 @@ void manifest(const std::filesystem::path& path, const Options& o, int planned, 
     std::ofstream out(path);
     std::string gpu = glString(GL_RENDERER);
     bool software = gpu.find("llvmpipe") != std::string::npos || gpu.find("softpipe") != std::string::npos;
-    out << "{\n\"version\":\"0.31.0\",\n\"completed\":" << (completed ? "true" : "false")
+    out << "{\n\"version\":\"0.31.0\",\n\"app_version\":" << jsonString(GFX_SHADOWS_APP_VERSION)
+        << ",\n\"completed\":" << (completed ? "true" : "false")
         << ",\n\"expected_cases\":" << planned << ",\n\"gpu\":" << jsonString(gpu)
         << ",\n\"software_renderer\":" << (software ? "true" : "false")
         << ",\n\"gl_version\":" << jsonString(glString(GL_VERSION))
@@ -179,6 +180,7 @@ void manifest(const std::filesystem::path& path, const Options& o, int planned, 
         << ",\n\"smoothing\":" << o.settings.smoothing
         << ",\n\"configured_penumbra\":" << jsonString(o.settings.innerPenumbra ? "inner" : "full")
         << ",\n\"configured_sample_pattern\":" << jsonString(samplePatternId(o.settings.samplePattern))
+        << ",\n\"arithmetic_pcss_scale\":" << o.settings.arithmeticPcssScale
         << ",\n\"result_blend\":" << o.settings.resultBlend
         << ",\n\"result_blend_radius\":" << o.settings.resultBlendRadius
         << ",\n\"result_blend_sigma\":" << o.settings.resultBlendSigma
@@ -245,7 +247,10 @@ void manifest(const std::filesystem::path& path, const Options& o, int planned, 
         << ",\n\"map_backend\":" << jsonString(o.settings.analyticMaps ? "analytic-box-oracle" : "raster-tessellated")
         << ",\n\"receiver_metrics_only\":true,\n\"temporal_reuse\":false,"
            "\n\"timing_scope\":\"map generation + shadow evaluation, excludes shared G-buffer, UI and readback\","
-           "\n\"reference_model\":\"irradiance-weighted angular disk, exact AABB intersections\"\n}\n";
+           "\n\"arr_timing_scope\":\"sum of GPU draw intervals when tiled, excludes waits between draws\","
+           "\n\"arr_max_ray_box_tests_per_draw\":" << maxReferenceRayBoxTestsPerDraw
+        << ",\n\"reference_model\":\"irradiance-weighted angular disk, exact AABB intersections\"\n}\n";
+    if (!out) throw std::runtime_error("Could not write run manifest");
 }
 double cpuCheck(Renderer& renderer, const Image& reference) {
     const auto positions = renderer.positions(), normals = renderer.normals();
@@ -270,8 +275,9 @@ double cpuCheck(Renderer& renderer, const Image& reference) {
 } // namespace
 void printHelp() {
     std::cout
-        << "gfx-research-shadows 0.31.0\n"
+        << "gfx-research-shadows " GFX_SHADOWS_APP_VERSION "\n"
            "Methods: hard | pcf | pcss | arr | geometric | dpcf | chs | geometric-layered | vsm | csm | esm | arr-triangulation | angular-rgba | gsm\n"
+           "Tuned baseline study: --pcss-scale-study=smoke|quick|paper --output=DIR\n"
            "Interactive: --scene=crossing --method=geometric\n"
            "Stress: --scene=dense-stress --objects=1000000 (0..10000000, procedural instancing)\n"
            "--stress-benchmark --object-counts=1000,10000,1000000 --method=all (all 14 methods; timing only)\n"
@@ -323,6 +329,20 @@ void printHelp() {
            "--camera-target-x=-1.4 --camera-target-y=1 --camera-target-z=-0.8 --headless\n"
            "Controls: RMB orbit, MMB pan, wheel zoom, WASD move, QE vertical, Shift faster, R reset, P capture.\n";
 }
+void applySuiteProfile(Options& o, SuiteProfile profile) {
+    o.benchmark = true;
+    o.quick = profile == SuiteProfile::quick;
+    o.full = profile == SuiteProfile::full;
+    o.smoke = profile == SuiteProfile::smoke;
+    o.settings.width = o.full ? 1280 : o.quick ? 640 : 320;
+    o.settings.height = o.full ? 720 : o.quick ? 360 : 180;
+    o.settings.mapResolution = o.full ? 1024 : o.quick ? 512 : 256;
+    o.settings.referenceSamples = o.full ? 1024 : o.quick ? 512 : 128;
+    o.warmup = o.full ? 120 : o.quick ? 3 : 0;
+    o.measure = o.full ? 300 : o.quick ? 8 : 1;
+    o.output = o.full ? "results/publication" : o.quick ? "results/quick" : "results/smoke";
+}
+
 Options parseOptions(int argc, char** argv) {
     Options o;
     for (int i = 1; i < argc; ++i) {
@@ -334,22 +354,21 @@ Options parseOptions(int argc, char** argv) {
             std::exit(0);
         }
         if (key == "--version") {
-            std::cout << "gfx-research-shadows 0.31.0, " << GFX_SHADOWS_COMPILER << ", " << GFX_SHADOWS_BUILD_TYPE
+            std::cout << "gfx-research-shadows " GFX_SHADOWS_APP_VERSION ", " << GFX_SHADOWS_COMPILER << ", " << GFX_SHADOWS_BUILD_TYPE
                       << ", base " << GFX_SHADOWS_BASE_REVISION << '\n';
             std::exit(0);
         }
         if (key == "--publication-quick" || key == "--publication-suite" || key == "--smoke") {
+            applySuiteProfile(o, key == "--publication-suite" ? SuiteProfile::full :
+                                 key == "--publication-quick" ? SuiteProfile::quick : SuiteProfile::smoke);
+            continue;
+        }
+        if (key == "--pcss-scale-study") {
+            if (value != "smoke" && value != "quick" && value != "paper")
+                throw std::runtime_error("PCSS study profile must be smoke, quick, or paper");
+            o.pcssStudy = value;
             o.benchmark = true;
-            o.quick = key == "--publication-quick";
-            o.full = key == "--publication-suite";
-            o.smoke = key == "--smoke";
-            o.settings.width = o.full ? 1280 : o.quick ? 640 : 320;
-            o.settings.height = o.full ? 720 : o.quick ? 360 : 180;
-            o.settings.mapResolution = o.full ? 1024 : o.quick ? 512 : 256;
-            o.settings.referenceSamples = o.full ? 1024 : o.quick ? 512 : 128;
-            o.warmup = o.full ? 120 : o.quick ? 3 : 0;
-            o.measure = o.full ? 300 : o.quick ? 8 : 1;
-            o.output = o.full ? "results/publication" : o.quick ? "results/quick" : "results/smoke";
+            o.output = "results/pcss-scale";
             continue;
         }
         if (key == "--benchmark") {
@@ -429,6 +448,7 @@ Options parseOptions(int argc, char** argv) {
             t.filterSamples = std::stoi(value);
         else if (key == "--blocker-samples")
             t.blockerSamples = std::stoi(value);
+        else if (key == "--arithmetic-pcss-scale") t.arithmeticPcssScale = std::stof(value);
         else if (key == "--reference-samples")
             t.referenceSamples = std::stoi(value);
         else if (key == "--arr-samples") t.arrSamples=std::stoi(value);
@@ -629,7 +649,7 @@ Options parseOptions(int argc, char** argv) {
             throw std::runtime_error("Unknown option: " + key);
     }
     const auto& t = o.settings;
-    for (float v : {t.gsmSharpness,t.rgbaPcssSearchRadius,t.rgbaPcfWorldRadius,t.rgbaGeometricBlend,t.angle, t.warp, t.depthBias, t.normalBias, t.maxRadiusWorld, t.fixedPcfRadius, t.dpcfRadius,
+    for (float v : {t.gsmSharpness,t.rgbaPcssSearchRadius,t.rgbaPcfWorldRadius,t.rgbaGeometricBlend,t.angle, t.warp, t.arithmeticPcssScale, t.depthBias, t.normalBias, t.maxRadiusWorld, t.fixedPcfRadius, t.dpcfRadius,
                     t.dpcfRatioScale, t.chsSunSize, t.cameraYaw, t.cameraPitch, t.cameraDistance, t.cameraTarget.x,
                     t.rgbaMomentStrength,t.rgbaSharedRadius,t.rgbaPcfStrength,t.rgbaPcfRadius,t.rgbaPcfMaxRadius,t.rgbaEdgeContactRange,t.rgbaReconstructStrength,t.rgbaExtent,t.rgbaCascadeScale,t.rgbaCascadeBlend,t.rgbaAngularMix,t.rgbaRadius,t.rgbaRotation,t.rgbaCenterWeight,t.cameraTarget.y, t.cameraTarget.z, t.resultBlend, t.resultBlendSigma, t.contactGuard, t.contactMaxGap, t.blueNoiseTile, t.triRadius, t.triRotation, t.arrSmoothingRadius, t.layerSeparation, t.layerMinFilterTexels, t.vsmMinVariance, t.bleedReduction, t.esmExponent, t.csmBias})
         if (!std::isfinite(v))
@@ -639,7 +659,7 @@ Options parseOptions(int argc, char** argv) {
         t.width < 16 || t.width > 8192 || t.height < 16 || t.height > 8192 || t.mapResolution < 32 ||
         t.mapResolution > 8192 || !std::has_single_bit(unsigned(t.mapResolution)) || t.filterSamples < 1 ||
         t.filterSamples > 256 || t.blockerSamples < 1 || t.blockerSamples > 256 || t.referenceSamples < 16 ||
-        t.referenceSamples > 16384 || t.angle <= 0 || t.angle > 10 || t.warp < 0 || t.warp > 16 || t.camera < 0 ||
+        t.referenceSamples > 16384 || t.arithmeticPcssScale < 0.25f || t.arithmeticPcssScale > 1.25f || t.angle <= 0 || t.angle > 10 || t.warp < 0 || t.warp > 16 || t.camera < 0 ||
         t.camera > 1 || o.measure < 1 || o.warmup < 0 || t.fixedPcfRadius < 0 || t.fixedPcfRadius > 8 ||
         t.depthBias < 0 || t.depthBias > 0.01 || t.normalBias < 0 || t.normalBias > 0.1 || t.maxRadiusWorld <= 0 ||
         t.maxRadiusWorld > 20 || t.smoothing < 0 || t.smoothing > 7 || t.samplePattern < 0 || t.samplePattern > 3 || t.blueNoiseTile < 0.01f || t.blueNoiseTile > 64.0f ||
@@ -685,13 +705,126 @@ Options parseOptions(int argc, char** argv) {
         o.method=methodId(parseMethod(o.method));
     return o;
 }
-void runExperiment(Renderer& renderer, const Options& o) {
-    if (o.performanceOnly) { runStressBenchmark(renderer,o); return; }
+namespace {
+ExperimentRun runPcssScaleStudy(Renderer& renderer, Options options) {
+    namespace fs = std::filesystem;
+    const auto& output = options.output;
+    if (fs::exists(output) && !fs::is_empty(output))
+        throw std::runtime_error("Choose an empty PCSS study output directory");
+    fs::create_directories(output / "captures");
+    std::ofstream raw(output/"pcss.csv"), timings(output/"pcss_timing.csv"),
+                  refs(output/"pcss_reference.csv"), status(output/"pcss_manifest.txt");
+    for (auto* file : {&raw,&timings,&refs,&status}) {
+        file->exceptions(std::ios::failbit | std::ios::badbit);
+        *file << std::setprecision(10);
+    }
+    const bool smoke=options.pcssStudy=="smoke", paper=options.pcssStudy=="paper";
+    auto settings=options.settings;
+    settings.width=smoke?128:paper?1280:320;
+    settings.height=smoke?72:paper?720:180;
+    settings.referenceSamples=smoke?64:paper?1024:256;
+    settings.rotateSamples=false;
+    settings.sampleSeed=17;
+    settings.analyticMaps=false;
+    settings.resultBlend=0;
+    settings.contactGuard=0;
+    settings.innerPenumbra=false;
+    const std::vector<int> mapSizes=paper?std::vector{1024,2048}:std::vector{smoke?256:512};
+    const std::vector<int> warps=smoke?std::vector{8}:std::vector{0,8};
+    const std::vector<int> budgets=paper?std::vector{24,48}:std::vector{smoke?8:24};
+    const std::vector<float> angles=paper?std::vector{0.75f,1.5f}:std::vector{1.5f};
+    const std::vector<std::string> scenes=smoke?std::vector<std::string>{"single-low","mixed-overlap"}:sceneIds(false);
+    const int blocks=smoke?1:paper?5:2, warmup=smoke?1:paper?12:3, samples=smoke?2:paper?40:8;
+    const std::array<float,7> scales{0.4f,0.55f,0.70f,0.85f,1.0f,1.15f,1.25f};
+    const std::size_t planned=scenes.size()*mapSizes.size()*warps.size()*budgets.size()*angles.size();
+    status << "app_version=" << GFX_SHADOWS_APP_VERSION << "\narr_max_ray_box_tests_per_draw=" << maxReferenceRayBoxTestsPerDraw
+           << "\nprofile=" << options.pcssStudy << "\nplanned_configs=" << planned << "\nblocks=" << blocks
+           << "\nsamples=" << samples << "\nwarmup=" << warmup << "\nseed=17\nmap_backend=raster"
+           << "\nrenderer=" << glString(GL_RENDERER) << "\ndriver=" << glString(GL_VERSION)
+           << "\ncompiler=" << GFX_SHADOWS_COMPILER << "\nbuild_type=" << GFX_SHADOWS_BUILD_TYPE
+           << "\nbase=" << GFX_SHADOWS_BASE_REVISION << "\n";
+    status.flush();
+    raw << "config,scene,split,width,height,map,warp,budget,angle,method,scale,rmse,penumbra_rmse,gradient_rmse,penumbra_pixels,receiver_pixels\n";
+    timings << "config,method,scale,block,order,sample,map_ms,shadow_ms,total_ms\n";
+    refs << "config,lower_samples,reference_samples,reference_rmse,cpu_max_abs\n";
+    const auto totalBlocks=planned*blocks*(scales.size()+1);
+    co_yield ExperimentProgress{0,totalBlocks,{},{}};
+    std::size_t config=0;
+    for (const auto& scene : scenes) for (int size : mapSizes) for (int warp : warps)
+        for (const float angle : angles) {
+            settings.mapResolution=size; settings.warp=static_cast<float>(warp); settings.angle=angle;
+            const auto geometry=makeScene(scene);
+            renderer.prepare(geometry,settings);
+            renderer.render(Method::Reference,-1,false,true);
+            const auto reference=renderer.read();
+            const auto cpuError=cpuCheck(renderer,reference);
+            auto lower=settings;
+            lower.referenceSamples/=2;
+            renderer.prepare(geometry,lower);
+            renderer.render(Method::Reference,-1,false,true);
+            const auto convergence=compare(renderer.read(),reference);
+            if (convergence.invalid || cpuError>0.025) throw std::runtime_error("Reference validation failed");
+            for (int budget : budgets) {
+                settings.filterSamples=settings.blockerSamples=budget;
+                const bool training=scene=="single-low" || scene=="single-high";
+                const bool capture=scene=="mixed-overlap" && size==mapSizes.back() &&
+                    warp==warps.back() && budget==budgets.front() && angle==angles.back();
+                refs << config << ',' << lower.referenceSamples << ',' << settings.referenceSamples << ','
+                     << convergence.rmse << ',' << cpuError << '\n';
+                if (capture)
+                    pfm(output/"captures"/"reference.pfm",reference.visibility,settings.width,settings.height);
+                const int arms=static_cast<int>(scales.size())+1;
+                for (int block=0;block<blocks;++block) for (int order=0;order<arms;++order) {
+                    const int i=(static_cast<int>(config)+block*3+(block%2?arms-1-order:order))%arms;
+                    const bool geometric=i==arms-1;
+                    const Method arm=geometric?Method::Geometric:Method::Pcss;
+                    const char* label=geometric?"geometric":"arithmetic";
+                    settings.arithmeticPcssScale=geometric?1.0f:scales[static_cast<std::size_t>(i)];
+                    renderer.prepare(geometry,settings);
+                    for (int sample=0;sample<warmup;++sample) renderer.render(arm);
+                    glFinish();
+                    for (int sample=0;sample<samples;++sample) {
+                        const auto t=renderer.render(arm,-1,true);
+                        timings << config << ',' << label << ',' << settings.arithmeticPcssScale << ',' << block << ','
+                                << order << ',' << sample << ',' << t.mapMs << ',' << t.shadowMs << ',' << t.mapMs+t.shadowMs << '\n';
+                    }
+                    if (block==0) {
+                        const auto image=renderer.read();
+                        const auto m=compare(image,reference);
+                        if (m.invalid) throw std::runtime_error("Invalid PCSS visibility");
+                        if (capture) {
+                            const std::string filename=geometric?"geometric":"arithmetic-"+std::to_string(i);
+                            pfm(output/"captures"/(filename+".pfm"),image.visibility,settings.width,settings.height);
+                        }
+                        raw << config << ',' << scene << ',' << (training?"calibration":"held-out") << ','
+                            << settings.width << ',' << settings.height << ',' << size << ',' << warp << ',' << budget << ','
+                            << angle << ',' << label << ',' << settings.arithmeticPcssScale << ',' << m.rmse << ','
+                            << m.penumbraRmse << ',' << m.gradientRmse << ',' << m.penumbraPixels << ',' << m.pixels << '\n';
+                    }
+                    const auto completed=config*blocks*arms+block*arms+order+1;
+                    if (completed<totalBlocks)
+                        co_yield ExperimentProgress{completed,totalBlocks,scene,label};
+                }
+                std::cout << "PCSS " << ++config << '/' << planned << "  " << scene << '\n' << std::flush;
+            }
+        }
+    if (config!=planned) throw std::runtime_error("Incomplete PCSS study");
+    raw.close(); timings.close(); refs.close();
+    status << "completed=1\n";
+}
+
+struct ReferenceTexture {
+    GLuint id;
+    ~ReferenceTexture() { glDeleteTextures(1,&id); }
+};
+
+ExperimentRun runShadowSuite(Renderer& renderer, Options o) {
     std::filesystem::create_directories(o.output / "captures");
     auto configs = cases(o);
     auto selected = methods(o);
     int expected = int(configs.size() * selected.size()), done = 0, index = 0;
     manifest(o.output / "run_manifest.json", o, expected, false);
+    co_yield ExperimentProgress{0,static_cast<std::size_t>(expected),{},{}};
     renderer.validateMultiViewStorage(o.output / "multiview_storage_gpu.csv");
     renderer.validateRgbaDepthScale(o.output / "rgba_depth_scale_gpu.csv");
     renderer.validateRgbaPcss(o.output / "rgba_pcss_gpu.csv");
@@ -708,9 +841,10 @@ void runExperiment(Renderer& renderer, const Options& o) {
     renderer.validateIntervals(o.output / "interval_gpu.csv");
     renderer.validateAngular(o.output / "angular_gpu.csv");
     std::ofstream raw(o.output / "raw.csv"), timings(o.output / "timings.csv"),
-        captures(o.output / "capture_manifest.csv"), convergence(o.output / "reference_convergence.csv");
-    if (!raw || !timings || !captures || !convergence)
-        throw std::runtime_error("Cannot create experiment outputs");
+        captures(o.output / "capture_manifest.csv"), convergence(o.output / "reference_convergence.csv"),
+        progress(o.output / "run_progress.csv");
+    for (auto* file : {&raw, &timings, &captures, &convergence, &progress})
+        file->exceptions(std::ios::failbit | std::ios::badbit);
     raw << "case_id,scene,method,width,height,map_resolution,angle,camera,map_backend,map_count,map_bytes,shadow_"
            "passes,timing_samples,map_gpu_ms,shadow_gpu_ms,total_gpu_ms,rmse,penumbra_rmse,gradient_rmse,max_abs_error,"
            "receiver_pixels,penumbra_pixels,invalid_pixels,monotonic_max_brightening,monotonic_violation_fraction,map_"
@@ -718,16 +852,23 @@ void runExperiment(Renderer& renderer, const Options& o) {
            "dpcf_taps,dpcf_radius,"
            "dpcf_ratio_scale,chs_kernel,chs_sun_size,warp,smoothing,smoothing_kernel,configured_sample_pattern,"
            "sample_pattern,sample_seed,rotate_"
-           "samples,penumbra_mode,prefilter_passes,prefilter_radius,csm_terms,csm_bias,vsm_min_variance,bleed_reduction,esm_exponent,esm_fallback,layer_separation,map_storage,stored_depth_components,angular_queries,angular_smoothing,angular_smoothing_width,screen_filter_bytes,angular_direction_bytes,tri_signed_margin,tri_radius,tri_rotation,tri_result_masks,layer_min_filter_texels,shared_sample_pattern,blue_noise_tile_m,sampling_texture_bytes,result_blend,result_blend_radius,result_blend_sigma,result_blend_bytes,contact_guard,contact_max_gap,rgba_pcf_mode,rgba_pcf_samples,rgba_pcf_strength,rgba_pcf_radius,rgba_pcf_max_radius,rgba_shared_adaptive,rgba_shared_radius_m,rgba_moments,rgba_moment_strength,rgba_pcf_world_units,rgba_pcf_world_radius_m,rgba_mix_mode,rgba_geometric_blend,rgba_pcss_blocker_samples,rgba_pcss_mean,rgba_pcss_search_radius_m,rgba_pcss_bounds,rgba_stable_focus,multiview_storage,map_texture_count,multiview_variant,gsm_sharpness,gsm_prefilter_radius\n";
+           "samples,penumbra_mode,prefilter_passes,prefilter_radius,csm_terms,csm_bias,vsm_min_variance,bleed_reduction,esm_exponent,esm_fallback,layer_separation,map_storage,stored_depth_components,angular_queries,angular_smoothing,angular_smoothing_width,screen_filter_bytes,angular_direction_bytes,tri_signed_margin,tri_radius,tri_rotation,tri_result_masks,layer_min_filter_texels,shared_sample_pattern,blue_noise_tile_m,sampling_texture_bytes,result_blend,result_blend_radius,result_blend_sigma,result_blend_bytes,contact_guard,contact_max_gap,rgba_pcf_mode,rgba_pcf_samples,rgba_pcf_strength,rgba_pcf_radius,rgba_pcf_max_radius,rgba_shared_adaptive,rgba_shared_radius_m,rgba_moments,rgba_moment_strength,rgba_pcf_world_units,rgba_pcf_world_radius_m,rgba_mix_mode,rgba_geometric_blend,rgba_pcss_blocker_samples,rgba_pcss_mean,rgba_pcss_search_radius_m,rgba_pcss_bounds,rgba_stable_focus,multiview_storage,map_texture_count,multiview_variant,gsm_sharpness,gsm_prefilter_radius,arithmetic_pcss_scale\n";
     timings << "case_id,sample,map_gpu_ms,shadow_gpu_ms,total_gpu_ms\n";
     captures << "case_id,kind,width,height,path\n";
     convergence << "config_id,lower_samples,reference_samples,rmse,max_abs_error,cpu_gpu_max_abs_error\n";
+    progress << "completed,case_id,scene,method,width,height,map_resolution,sun_angle,stage\n";
+    const auto recordStage = [&](const Case& c, const std::string& id, Method method, const char* stage) {
+        progress << done << ',' << id << ',' << c.scene << ',' << methodId(method) << ','
+                 << c.settings.width << ',' << c.settings.height << ',' << c.settings.mapResolution << ','
+                 << c.settings.angle << ',' << stage << '\n' << std::flush;
+    };
     for (const auto& c : configs) {
-        renderer.prepare(makeScene(c.scene,c.settings.stressObjects), c.settings);
         std::string config = "c" + std::to_string(index++);
+        recordStage(c, config, Method::Reference, "reference");
+        renderer.prepare(makeScene(c.scene,c.settings.stressObjects), c.settings);
         renderer.render(Method::Reference,-1,false,true);
         auto reference = renderer.read();
-        unsigned refTexture = renderer.copyResult();
+        const ReferenceTexture refTexture{renderer.copyResult()};
         double cpuError = cpuCheck(renderer, reference);
         pfm(o.output / "captures" / (config + "-reference.pfm"), reference.visibility, c.settings.width,
             c.settings.height);
@@ -738,6 +879,7 @@ void runExperiment(Renderer& renderer, const Options& o) {
                      << config << '-' << suffix << ".pfm\n";
         auto lower = c.settings;
         lower.referenceSamples = std::max(8, c.settings.referenceSamples / 2);
+        recordStage(c, config, Method::Reference, "reference-convergence");
         renderer.prepare(makeScene(c.scene,c.settings.stressObjects), lower);
         renderer.render(Method::Reference,-1,false,true);
         auto delta = compare(renderer.read(), reference);
@@ -748,11 +890,21 @@ void runExperiment(Renderer& renderer, const Options& o) {
         for (Method method : selected) {
             std::string id = config + "-" + methodId(method);
             bool arr = isAngularRayMethod(method);
-            for (int i = 0; i < o.warmup; ++i)
+            recordStage(c, id, method, "warmup");
+            constexpr int warmupBatchSize = 4;
+            for (int i = 0; i < o.warmup; ++i) {
                 renderer.render(method);
-            glFinish();
+                const int warmed = i + 1;
+                if (warmed % warmupBatchSize != 0 && warmed < o.warmup) continue;
+                renderer.waitForGpu("Benchmark warmup");
+                if (warmed < o.warmup)
+                    co_yield ExperimentProgress{std::size_t(done), std::size_t(expected), c.scene, methodId(method),
+                                                "Warm-up", std::size_t(warmed), std::size_t(o.warmup)};
+            }
+            recordStage(c, id, method, "timing");
             std::vector<double> mt, st, tt;
             int samples = o.measure;
+            auto lastGuiUpdate = std::chrono::steady_clock::now();
             for (int i = 0; i < samples; ++i) {
                 auto t = renderer.render(method, -1, true);
                 mt.push_back(t.mapMs);
@@ -760,7 +912,15 @@ void runExperiment(Renderer& renderer, const Options& o) {
                 tt.push_back(t.mapMs + t.shadowMs);
                 timings << id << ',' << i << ',' << std::setprecision(10) << t.mapMs << ',' << t.shadowMs << ','
                         << t.mapMs + t.shadowMs << '\n';
+                if (i + 1 < samples && std::chrono::steady_clock::now() - lastGuiUpdate >= std::chrono::milliseconds(50)) {
+                    timings.flush();
+                    co_yield ExperimentProgress{std::size_t(done), std::size_t(expected), c.scene, methodId(method),
+                                                "Measuring", std::size_t(i + 1), std::size_t(samples)};
+                    lastGuiUpdate = std::chrono::steady_clock::now();
+                }
             }
+            timings.flush();
+            recordStage(c, id, method, "captures");
             auto image = renderer.read();
             pfm(o.output / "captures" / (id + ".pfm"), image.visibility, c.settings.width, c.settings.height);
             captures << id << ",visibility-pfm," << c.settings.width << ',' << c.settings.height << ",captures/" << id
@@ -770,10 +930,11 @@ void runExperiment(Renderer& renderer, const Options& o) {
                                      : view == 1 ? "visibility"
                                                  : "difference",
                             name = id + "-" + suffix + ".png";
-                renderer.capture(o.output / "captures" / name, view, refTexture);
+                renderer.capture(o.output / "captures" / name, view, refTexture.id);
                 captures << id << ',' << suffix << ',' << c.settings.width << ',' << c.settings.height << ",captures/"
                          << name << '\n';
             }
+            recordStage(c, id, method, "occluder-removal");
             renderer.render(method, 0);
             auto without = renderer.read();
             auto m = compare(image, reference, &without);
@@ -818,17 +979,23 @@ void runExperiment(Renderer& renderer, const Options& o) {
                 << ',' << mapTextureCount(method,c.settings)
                 << ',' << (method==Method::AngularRgba?multiViewVariantId(c.settings):"none")
                 << ',' << (method==Method::Gsm?c.settings.gsmSharpness:0.0f)
-                << ',' << (method==Method::Gsm?c.settings.prefilterRadius:0) << '\n';
+                << ',' << (method==Method::Gsm?c.settings.prefilterRadius:0) << ','
+                << c.settings.arithmeticPcssScale << '\n';
             raw.flush();
-            std::cout << '[' << ++done << '/' << expected << "] " << c.scene << " / " << methodId(method)
-                      << " RMSE=" << m.rmse << " GPU=" << median(tt) << " ms\n"
-                      << std::flush;
+            captures.flush();
+            convergence.flush();
             if (m.invalid)
                 throw std::runtime_error("Invalid visibility");
             if (cpuError > 0.025)
                 throw std::runtime_error("ARR disagrees with CPU oracle");
+            ++done;
+            recordStage(c, id, method, "completed");
+            std::cout << '[' << done << '/' << expected << "] " << c.scene << " / " << methodId(method)
+                      << " RMSE=" << m.rmse << " GPU=" << median(tt) << " ms\n"
+                      << std::flush;
+            if (done<expected)
+                co_yield ExperimentProgress{static_cast<std::size_t>(done),static_cast<std::size_t>(expected),c.scene,methodId(method)};
         }
-        glDeleteTextures(1, &refTexture);
     }
     if (done != expected)
         throw std::runtime_error("Incomplete case matrix");
@@ -836,6 +1003,19 @@ void runExperiment(Renderer& renderer, const Options& o) {
     timings.close();
     captures.close();
     convergence.close();
+    progress.close();
     manifest(o.output / "run_manifest.json", o, expected, true);
+}
+} // namespace
+
+ExperimentRun beginExperiment(Renderer& renderer, const Options& options) {
+    if (options.performanceOnly) return beginStressBenchmark(renderer,options);
+    if (!options.pcssStudy.empty()) return runPcssScaleStudy(renderer,options);
+    return runShadowSuite(renderer,options);
+}
+
+void runExperiment(Renderer& renderer, const Options& options) {
+    auto run=beginExperiment(renderer,options);
+    while (run.advance()) {}
 }
 } // namespace shadows

@@ -11,6 +11,7 @@
 namespace shadows {
 enum class Method : int { Hard, Pcf, Pcss, Reference, Geometric, Dpcf, Chs, GeometricLayered, Vsm, Csm, Esm, ArrTriangulation, AngularRgba, Gsm };
 constexpr int methodCount = 14;
+inline constexpr std::uint64_t maxReferenceRayBoxTestsPerDraw = 64ull * 1024 * 1024;
 bool isAngularRayMethod(Method);
 const char* methodId(Method);
 const char* methodLabel(Method);
@@ -56,6 +57,7 @@ struct Settings {
     float contactGuard = 0.0f, contactMaxGap = 1.0f;
     float angle = 1.5f, warp = 8.0f, depthBias = 0.00015f, normalBias = 0.002f;
     float maxRadiusWorld = 3.0f, fixedPcfRadius = 2.0f;
+    float arithmeticPcssScale = 1.0f; // comparison control; 1 reproduces archived PCSS
     float dpcfRadius = 6.0f, dpcfRatioScale = 1.0f, chsSunSize = 4.0f;
     bool analyticMaps = false, rotateSamples = false, sharedSamplePattern = false;
     bool innerPenumbra = false;
@@ -121,6 +123,7 @@ class Renderer {
     void initialize();
     double prepare(const Scene&, const Settings&, bool timed = false);
     Timing render(Method, int droppedGroup = -1, bool timed = false, bool oracle = false);
+    void waitForGpu(const char* phase) const;
     Image read() const;
     std::vector<float> positions() const;
     std::vector<float> normals() const;
@@ -167,7 +170,9 @@ class Renderer {
     std::array<gfx::research::Shader,3> rgbaShaders_;
     std::vector<float> readMultiViewDepth() const;
     void maps(Method, int);
-    void shadow(Method, int, bool oracle);
+    double shadow(Method, int, bool oracle, int referenceTilePixels, bool timedTiles);
+    double drawReferenceTiles(int pixelsPerTile, bool timed);
+    double drawReferenceBatch(bool timed);
     void bindScene(gfx::research::Shader&, int);
     void bindScreen(gfx::research::Shader&);
     void configureShadow(gfx::research::Shader&, Method);
@@ -214,5 +219,6 @@ class Renderer {
     bool mapPacked_ = false;
     Method lastMethod_ = Method::Hard;
     int allocatedWidth_ = 0, allocatedHeight_ = 0, allocatedMap_ = 0;
+    unsigned renderQueries_[3] = {};
 };
 } // namespace shadows
