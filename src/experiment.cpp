@@ -364,8 +364,8 @@ Options parseOptions(int argc, char** argv) {
             continue;
         }
         if (key == "--pcss-scale-study") {
-            if (value != "smoke" && value != "quick" && value != "paper")
-                throw std::runtime_error("PCSS study profile must be smoke, quick, or paper");
+            if (value != "smoke" && value != "quick" && value != "paper" && value != "highref")
+                throw std::runtime_error("PCSS study profile must be smoke, quick, paper, or highref");
             o.pcssStudy = value;
             o.benchmark = true;
             o.output = "results/pcss-scale";
@@ -719,22 +719,27 @@ ExperimentRun runPcssScaleStudy(Renderer& renderer, Options options) {
         *file << std::setprecision(10);
     }
     const bool smoke=options.pcssStudy=="smoke", paper=options.pcssStudy=="paper";
+    const bool highref=options.pcssStudy=="highref";
     auto settings=options.settings;
-    settings.width=smoke?128:paper?1280:320;
-    settings.height=smoke?72:paper?720:180;
-    settings.referenceSamples=smoke?64:paper?1024:256;
+    settings.width=smoke?128:(paper || highref)?1280:320;
+    settings.height=smoke?72:(paper || highref)?720:180;
+    settings.referenceSamples=smoke?64:highref?8192:paper?1024:256;
     settings.rotateSamples=false;
     settings.sampleSeed=17;
     settings.analyticMaps=false;
     settings.resultBlend=0;
     settings.contactGuard=0;
     settings.innerPenumbra=false;
-    const std::vector<int> mapSizes=paper?std::vector{1024,2048}:std::vector{smoke?256:512};
-    const std::vector<int> warps=smoke?std::vector{8}:std::vector{0,8};
-    const std::vector<int> budgets=paper?std::vector{24,48}:std::vector{smoke?8:24};
+    const std::vector<int> mapSizes=highref?std::vector{2048}:paper?std::vector{1024,2048}:std::vector{smoke?256:512};
+    const std::vector<int> warps=highref?std::vector{8}:smoke?std::vector{8}:std::vector{0,8};
+    const std::vector<int> budgets=highref?std::vector{48}:paper?std::vector{24,48}:std::vector{smoke?8:24};
     const std::vector<float> angles=paper?std::vector{0.75f,1.5f}:std::vector{1.5f};
-    const std::vector<std::string> scenes=smoke?std::vector<std::string>{"single-low","mixed-overlap"}:sceneIds(false);
-    const int blocks=smoke?1:paper?5:2, warmup=smoke?1:paper?12:3, samples=smoke?2:paper?40:8;
+    const std::vector<std::string> scenes=highref
+        ? std::vector<std::string>{"mixed-overlap","hidden-layer","dense","crossing"}
+        : smoke?std::vector<std::string>{"single-low","mixed-overlap"}:sceneIds(false);
+    const int blocks=smoke?1:paper?5:highref?3:2,
+              warmup=smoke?1:(paper||highref)?12:3,
+              samples=smoke?2:(paper||highref)?40:8;
     const std::array<float,7> scales{0.4f,0.55f,0.70f,0.85f,1.0f,1.15f,1.25f};
     const std::size_t planned=scenes.size()*mapSizes.size()*warps.size()*budgets.size()*angles.size();
     status << "app_version=" << GFX_SHADOWS_APP_VERSION << "\narr_max_ray_box_tests_per_draw=" << maxReferenceRayBoxTestsPerDraw

@@ -62,10 +62,16 @@ def analyze(root):
             raise ValueError("No penumbra pixels in calibration")
         return mean(mean(values) for values in scenes.values())
 
-    scores = sorted((scene_loss(arm),arm) for arm in scales)
-    best = scores[0][1]
-    write(root/"pcss_calibration.csv", [dict(arithmetic_scale=arm[1],loss=loss,selected=arm==best)
-                                       for loss,arm in scores])
+    if manifest.get("profile") == "highref":
+        # Independent reference-convergence audit: freeze the arithmetic scale
+        # selected in the earlier 1024-ray paper study. Do not re-fit on these
+        # held-out frames or silently label them a calibration set.
+        best = ("arithmetic", 1.0)
+    else:
+        scores = sorted((scene_loss(arm),arm) for arm in scales)
+        best = scores[0][1]
+        write(root/"pcss_calibration.csv", [dict(arithmetic_scale=arm[1],loss=loss,selected=arm==best)
+                                           for loss,arm in scores])
     rows = []
     for case, arms in config.items():
         candidate, control = arms[geometric], arms[best]

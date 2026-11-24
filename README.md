@@ -65,6 +65,18 @@ Use `quick` for a 320 × 180 run through all scene types. The paper profile uses
 
 The study fits one radius scale on the calibration scenes. Its held-out error stands alongside both the unscaled arithmetic result and the reference-halving error in the raw tables.
 
+
+## High-accuracy angular-reference verification
+
+A new **separate** `highref` profile checks the existing geometric and seven arithmetic-radius variants against an **8192-direction** exact-box reference, with a matched **4096-direction** convergence check. It uses four distinct existing overlapping-blocker geometries (`mixed-overlap`, `hidden-layer`, `dense`, `crossing`), 1280×720, a 2048² map, warp 8, 48+48 taps, a 1.5° source, and three timed blocks. No historical `paper`/`quick` parameters are changed.
+
+```powershell
+.\out\build\gfx-research-shadows.exe --pcss-scale-study=highref --output=results/pcss-highref
+python tools/analyze_pcss.py results/pcss-highref
+```
+
+This is **reference-convergence verification**, not a new independent-mesh benchmark. The reference retains the exact AABB scene representation; no generalization to arbitrary meshes is claimed. This profile can be computationally expensive because of 8192-ray integration. Evaluate the generated `pcss_reference.csv` before revising a manuscript.
+
 ## References
 
 1. Randima Fernando. [Percentage-Closer Soft Shadows](https://download.nvidia.com/developer/presentations/2005/SIGGRAPH/PCSS.pdf). SIGGRAPH, 2005.
