@@ -67,6 +67,10 @@ install(DIRECTORY assets shaders DESTINATION .)
 
 include(CTest)
 if(BUILD_TESTING)
+    find_program(GLSL_VALIDATOR NAMES glslangValidator glslang HINTS "$ENV{VULKAN_SDK}/Bin")
+    add_test(NAME shadows-gallery-display
+        COMMAND "${CMAKE_COMMAND}" "-DSHADERS=${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+            "-DVALIDATOR=${GLSL_VALIDATOR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_display.cmake")
     add_executable(shadows-geometry-tests tests/test_geometry.cpp)
     target_include_directories(shadows-geometry-tests PRIVATE include)
     target_link_libraries(shadows-geometry-tests PRIVATE gfx_research_glm)

@@ -8,12 +8,12 @@ float grain(vec2 q){
     p+=dot(p,p.yzx+33.33);
     return fract((p.x+p.y)*p.z);
 }
-float noise2(vec2 q){
+float galleryValueNoise2D(vec2 q){
     vec2 i=floor(q),f=fract(q); f=f*f*(3.-2.*f);
     return mix(mix(grain(i),grain(i+vec2(1,0)),f.x),mix(grain(i+vec2(0,1)),grain(i+1.),f.x),f.y);
 }
 float stoneNoise(vec2 p){
-    return .57*noise2(p)+.28*noise2(2.4*p+3.)+.15*noise2(5.1*p-4.);
+    return .57*galleryValueNoise2D(p)+.28*galleryValueNoise2D(2.4*p+3.)+.15*galleryValueNoise2D(5.1*p-4.);
 }
 vec3 skyBackdrop(vec3 d){
     bool gate=uGallery==1;
@@ -60,7 +60,7 @@ vec3 finishGallery(vec2 uv,vec3 n,vec3 paint,float vis){
         paint*=.68+.32*smoothstep(.0,.017,seam);
         if(gate){
             float border=abs(p.x);
-            if(border>2.42)paint=mix(vec3(.115,.155,.063),vec3(.50,.37,.11),h)*(.79+.32*noise2(p.xz*27.));
+            if(border>2.42)paint=mix(vec3(.115,.155,.063),vec3(.50,.37,.11),h)*(.79+.32*galleryValueNoise2D(p.xz*27.));
             if(abs(border-2.42)<.097)paint=vec3(.24,.206,.177);
             if(abs(border-2.18)<.022)paint=vec3(.32,.23,.15);
         }else{
@@ -71,7 +71,7 @@ vec3 finishGallery(vec2 uv,vec3 n,vec3 paint,float vis){
         vec2 wall=abs(n.y)>.5?p.xz:vec2(p.x+p.z,p.y);
         paint*=.90+.17*stoneNoise(wall*6.);
         if(paint.r>paint.g*1.7)
-            paint*=.88+.20*noise2((abs(p.y)>3.15?wall.yx:wall)*vec2(37.,2.));
+            paint*=.88+.20*galleryValueNoise2D((abs(p.y)>3.15?wall.yx:wall)*vec2(37.,2.));
         if(gate && abs(abs(p.x)-3.38)<.27 && p.y>1.06 && p.y<1.58 && abs(n.y)<.2){
             float t=abs(n.z)>.5?abs(abs(p.x)-3.38):abs(p.z-(p.x<0.?-1.98:1.55));
             if(t>.185||t<.018||abs(p.y-1.32)<.015)paint=vec3(.049,.028,.022);

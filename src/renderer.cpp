@@ -82,8 +82,15 @@ void loadShader(gfx::research::Shader& target,
             source.insert(source.find('\n') + 1, defines);
         sources.push_back({stage, std::move(source)});
     }
-    if (!target.load(sources))
-        throw std::runtime_error(target.last_error());
+    if (!target.load(sources)) {
+        std::string files;
+        for (const auto& entry : names) {
+            if (!files.empty()) files += ", ";
+            files += entry.second;
+        }
+        throw std::runtime_error("Shader program [" + files + "] in " +
+                                 (dataRoot() / "shaders").string() + "\n" + defines + target.last_error());
+    }
 }
 glm::mat4 boxModel(const Box& b) {
     return glm::translate(glm::mat4(1), (b.lo + b.hi) * 0.5f) * glm::scale(glm::mat4(1), b.hi - b.lo);
