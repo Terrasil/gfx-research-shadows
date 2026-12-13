@@ -7,6 +7,7 @@ namespace shadows {
 struct Options {
     Settings settings;
     bool benchmark = false, quick = false, full = false, smoke = false, headless = false;
+    bool gallery = false;
     bool performanceOnly = false;
     std::string pcssStudy;
     std::vector<int> objectCounts;

@@ -937,11 +937,12 @@ double Renderer::prepare(const Scene& scene, const Settings& settings, bool time
         throw std::runtime_error("Large stress scenes require raster maps; the analytic AABB backend supports 32 boxes");
     allocate();
     gfx::research::OrbitCamera camera;
-    camera.set_target(settings_.customCamera ? settings_.cameraTarget : scene_.target);
+    const auto initial=shot(scene_,settings_.camera);
+    camera.set_target(settings_.customCamera ? settings_.cameraTarget : initial.target);
     camera.set_clip(0.1f, 100);
-    camera.set_distance(settings_.customCamera ? settings_.cameraDistance : settings_.camera == 0 ? 16.0f : 14.0f);
-    camera.set_yaw(settings_.customCamera ? settings_.cameraYaw : -2.1f);
-    camera.set_pitch(settings_.customCamera ? settings_.cameraPitch : settings_.camera == 0 ? 0.65f : 1.25f);
+    camera.set_distance(settings_.customCamera ? settings_.cameraDistance : initial.distance);
+    camera.set_yaw(settings_.customCamera ? settings_.cameraYaw : initial.yaw);
+    camera.set_pitch(settings_.customCamera ? settings_.cameraPitch : initial.pitch);
     camera.set_fov(52);
     const auto vp = camera.view_projection(float(settings_.width) / float(settings_.height));
     inverseVp_ = glm::inverse(vp);
@@ -1720,6 +1721,9 @@ void Renderer::display(int width, int height, int view, unsigned reference) {
     glDisable(GL_FRAMEBUFFER_SRGB);
     displayShader_.bind();
     displayShader_.set_int("uView", view);
+    displayShader_.set_int("uGallery",galleryKind(scene_));
+    displayShader_.set_mat4("uFigureInverse",inverseVp_);
+    glBindTextureUnit(5,gbuffer_.depth());
     displayShader_.set_int(
         "uDiagnosticValid",
         lastMethod_ == Method::Hard || lastMethod_ == Method::Pcf || isAngularRayMethod(lastMethod_) ? 0 : 1);

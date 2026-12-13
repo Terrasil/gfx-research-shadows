@@ -67,9 +67,16 @@ inline std::vector<std::string> sceneIds(bool includeStress = true) {
     if (includeStress) ids.push_back("dense-stress");
     return ids;
 }
+#include "gallery.inl"
+inline std::vector<std::string> interactiveSceneIds() {
+    auto ids=sceneIds();
+    ids.insert(ids.end(),{"cedar-gate","sun-court"});
+    return ids;
+}
 inline Scene makeScene(const std::string& id, int objects = 4096) {
     Scene s;
     s.id = id;
+    if(galleryKind(s)){buildGallery(s);return s;}
     if (s.isStress()) {
         (void)stressGrid(objects);
         s.stressObjects = objects;

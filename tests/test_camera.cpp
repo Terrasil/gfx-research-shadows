@@ -32,6 +32,20 @@ int main() {
         camera.reset(scene, 1);
         camera.apply(moved);
         require(moved.cameraPitch > initial.cameraPitch, "Second preset was not restored");
+        require(shadows::sceneIds(false).size() == 8, "Unexpected benchmark scene count");
+        for (const auto* id : {"cedar-gate", "sun-court"}) {
+            const auto gallery = shadows::makeScene(id);
+            require(!gallery.boxes.empty() && gallery.boxes.size() <= shadows::maxCasters, "Invalid caster count");
+            for (const auto& b : gallery.boxes)
+                require(glm::all(glm::lessThan(b.lo, b.hi)), "Degenerate gallery caster");
+            for (int pose : {0, 1}) {
+                const auto expected = shadows::shot(gallery, pose);
+                camera.reset(gallery, pose);
+                camera.apply(moved);
+                require(moved.cameraTarget == expected.target && moved.cameraDistance == expected.distance &&
+                        moved.cameraYaw == expected.yaw && moved.cameraPitch == expected.pitch, "Unexpected gallery view");
+            }
+        }
         std::cout << "Camera input, bounds and reset: PASS\n";
         return 0;
     } catch (const std::exception& error) {

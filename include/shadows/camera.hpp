@@ -8,10 +8,11 @@ namespace shadows {
 class CameraController {
   public:
     void reset(const Scene& scene, int preset) {
-        camera_.set_target(scene.target);
-        camera_.set_yaw(-2.1f);
-        camera_.set_pitch(preset == 0 ? 0.65f : 1.25f);
-        camera_.set_distance(preset == 0 ? 16.0f : 14.0f);
+        const auto initial=shot(scene,preset);
+        camera_.set_target(initial.target);
+        camera_.set_yaw(initial.yaw);
+        camera_.set_pitch(initial.pitch);
+        camera_.set_distance(initial.distance);
     }
     void set(const Settings& settings) {
         camera_.set_target(settings.cameraTarget);

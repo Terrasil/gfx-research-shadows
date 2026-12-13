@@ -1,5 +1,10 @@
 # gfx-research-shadows
 
+## High-resolution export
+
+Build the desktop target first. The PowerShell script exports native 3840 × 2160 frames by default. Supply -Width 1600 for a 1600 × 900 run or -Width 1920 for Full HD. Use -Exe to specify the built executable if needed. The GUI and numerical publication suite retain their own resolution controls. The source bundle also includes a cross-platform launcher in the parent directory.
+
+
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](https://en.cppreference.com/w/cpp/20)
 [![OpenGL 4.6](https://img.shields.io/badge/OpenGL-4.6-5586A4.svg)](https://www.opengl.org/)
 [![CMake](https://img.shields.io/badge/CMake-3.25%2B-064F8C.svg)](https://cmake.org/)
@@ -7,6 +12,19 @@
 A directional-shadow renderer for testing geometric blocker-gap aggregation under matched shadow-map, search and filtering settings.
 
 [Method](#method) · [Build](#build) · [Controls](#controls) · [Experiments](#experiments) · [References](#references)
+
+## Illustrated scenes
+
+Pick `cedar-gate` or `sun-court` in **Scene**. Use **Camera preset** 0 for an overview or 1 for a close view, **R** to reset and **P** to capture. Each caster also appears in the ray reference. The geometry stays within the 32-box limit. The material and horizon shading are confined to the illustrated views.
+
+The script uses camera 0. Add `-Camera 1` for the close views. It exports shaded and visibility images for the reference (1024 rays, `arr` in the manifest), arithmetic PCSS and geometric PCSS, with a 2048² shadow map. Check `frames.csv` for the corresponding settings. The original study lists exclude both illustrated scenes. The comparison.csv file reports receiver, penumbra and gradient RMSE before display quantization with mask counts.
+
+After building the desktop target, run either command from the project root in PowerShell. Use `-Exe` with the script to specify a custom build path. Each export creates a new directory of PNGs without UI or benchmark timings.
+
+```powershell
+.\export_gallery.ps1
+.\cmake-build-release\gfx-research-shadows.exe --gallery --width=3840 --height=2160 --reference-samples=1024 --shadow-resolution=2048 --camera=0 --output=results/gallery
+```
 
 ## Method
 

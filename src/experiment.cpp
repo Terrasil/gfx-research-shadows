@@ -278,6 +278,7 @@ void printHelp() {
         << "gfx-research-shadows " GFX_SHADOWS_APP_VERSION "\n"
            "Methods: hard | pcf | pcss | arr | geometric | dpcf | chs | geometric-layered | vsm | csm | esm | arr-triangulation | angular-rgba | gsm\n"
            "Tuned baseline study: --pcss-scale-study=smoke|quick|paper --output=DIR\n"
+           "Figure export: --gallery --width=1920 --height=1080 --camera=0 --output=DIR\n"
            "Interactive: --scene=crossing --method=geometric\n"
            "Stress: --scene=dense-stress --objects=1000000 (0..10000000, procedural instancing)\n"
            "--stress-benchmark --object-counts=1000,10000,1000000 --method=all (all 14 methods; timing only)\n"
@@ -369,6 +370,10 @@ Options parseOptions(int argc, char** argv) {
             o.pcssStudy = value;
             o.benchmark = true;
             o.output = "results/pcss-scale";
+            continue;
+        }
+        if (key == "--gallery") {
+            o.gallery = o.benchmark = true;
             continue;
         }
         if (key == "--benchmark") {
@@ -682,6 +687,8 @@ Options parseOptions(int argc, char** argv) {
         t.triRotation<-180||t.triRotation>180||t.arrSmoothingRadius<0||t.arrSmoothingRadius>4||
         (t.arrSmoothing!=0&&t.arrSmoothing!=1&&t.arrSmoothing!=3&&t.arrSmoothing!=4&&t.arrSmoothing!=5))
         throw std::runtime_error("Angular sampling/filter argument outside supported range");
+    if (o.gallery && (o.full||o.quick||o.smoke||o.performanceOnly||!o.pcssStudy.empty()))
+        throw std::runtime_error("Run --gallery separately from measurements");
     if (o.headless && !o.benchmark)
         throw std::runtime_error("--headless requires an experiment mode");
     (void)stressGrid(t.stressObjects);
@@ -1020,6 +1027,43 @@ ExperimentRun beginExperiment(Renderer& renderer, const Options& options) {
 }
 
 void runExperiment(Renderer& renderer, const Options& options) {
+    if(options.gallery){
+        const auto& s=options.settings;
+        const auto out=options.output/("courts-"+std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
+        std::filesystem::create_directories(out);
+        std::ofstream log(out/"frames.csv");
+        log<<"scene,camera,method,width,height,map,angle,warp,filter,blocker,rays,target_x,target_y,target_z,yaw,pitch,distance\n";
+        std::ofstream metrics(out/"comparison.csv");
+        metrics<<"scene,method,arm_scale,receiver_rmse,penumbra_rmse,gradient_rmse,partial_pixels,receiver_pixels\n";
+        metrics<<std::setprecision(10);
+        for(const auto* name:{"cedar-gate","sun-court"}){
+            Image reference;
+            const auto scene=makeScene(name);
+            const auto pose=s.customCamera?Shot{s.cameraTarget,s.cameraYaw,s.cameraPitch,s.cameraDistance}:shot(scene,s.camera);
+            renderer.prepare(scene,s);
+            for(const auto method:{Method::Reference,Method::Pcss,Method::Geometric}){
+                renderer.render(method,-1,false,method==Method::Reference);
+                const std::string stem=scene.id+"-c"+std::to_string(s.camera)+"-"+(method==Method::Reference?"reference":methodId(method));
+                auto image=renderer.read();
+                if(method==Method::Reference)reference=std::move(image);
+                else{
+                    const auto m=compare(image,reference);
+                    if(m.invalid||m.pixels==0)throw std::runtime_error("Invalid PCSS gallery comparison");
+                    metrics<<name<<','<<methodId(method)<<','<<s.arithmeticPcssScale<<','<<m.rmse<<','
+                           <<m.penumbraRmse<<','<<m.gradientRmse<<','<<m.penumbraPixels<<','<<m.pixels<<std::endl;
+                    if(!metrics)throw std::runtime_error("Gallery analysis failed");
+                }
+                renderer.capture(out/(stem+"-shaded.png"),0);
+                renderer.capture(out/(stem+"-visibility.png"),1);
+                log<<name<<','<<s.camera<<','<<methodId(method)<<','<<s.width<<','<<s.height<<','<<s.mapResolution
+                   <<','<<s.angle<<','<<s.warp<<','<<s.filterSamples<<','<<s.blockerSamples<<','<<s.referenceSamples
+                   <<','<<pose.target.x<<','<<pose.target.y<<','<<pose.target.z<<','<<pose.yaw<<','<<pose.pitch<<','<<pose.distance<<'\n';
+            }
+        }
+        if(!log)throw std::runtime_error("Cannot write figure settings");
+        std::cout<<"Gallery: "<<out.string()<<'\n';
+        return;
+    }
     auto run=beginExperiment(renderer,options);
     while (run.advance()) {}
 }

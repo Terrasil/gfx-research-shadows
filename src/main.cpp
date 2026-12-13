@@ -1,3 +1,4 @@
+#include <chrono>
 #include <GLFW/glfw3.h>
 #include <gfx/research/application.hpp>
 #include <glad/gl.h>
@@ -80,7 +81,7 @@ class ShadowsApplication final : public gfx::research::Application {
             renderer_.initialize();
             method_ =
                 options_.method == "all" ? int(shadows::Method::Geometric) : int(shadows::parseMethod(options_.method));
-            const auto ids = shadows::sceneIds();
+            const auto ids = shadows::interactiveSceneIds();
             for (std::size_t i = 0; i < ids.size(); ++i)
                 if (ids[i] == options_.scene)
                     scene_ = int(i);
@@ -120,7 +121,7 @@ class ShadowsApplication final : public gfx::research::Application {
             camera_.apply(settings);
             settings.width = frame.width;
             settings.height = frame.height;
-            const auto scene = shadows::makeScene(shadows::sceneIds().at(std::size_t(scene_)), settings.stressObjects);
+            const auto scene = shadows::makeScene(shadows::interactiveSceneIds().at(std::size_t(scene_)), settings.stressObjects);
             if (scene.isStress() && scene.casterCount() > shadows::maxCasters) {
                 settings.analyticMaps = options_.settings.analyticMaps = false;
             }
@@ -137,7 +138,7 @@ class ShadowsApplication final : public gfx::research::Application {
                 const auto variant=method_==int(shadows::Method::AngularRgba)
                     ?std::string("-")+shadows::multiViewVariantId(options_.settings):std::string{};
                 const auto path = options_.output /
-                                  (std::string("interactive-") + shadows::methodId(shadows::Method(method_)) + variant + ".png");
+                                  (std::string("interactive-") + scene.id + "-c" + std::to_string(settings.camera) + "-" + shadows::methodId(shadows::Method(method_)) + variant + "-v"+std::to_string(renderView)+"-"+std::to_string(std::chrono::system_clock::now().time_since_epoch().count())+".png");
                 renderer_.capture(path, renderView);
                 std::cout << "Saved " << path.string() << '\n' << std::flush;
                 capture_ = false;
@@ -234,7 +235,7 @@ class ShadowsApplication final : public gfx::research::Application {
             pcss("Run PCSS quick suite", "quick");
             pcss("Run PCSS smoke test", "smoke");
 
-            const bool stressScene=shadows::sceneIds().at(static_cast<std::size_t>(scene_))=="dense-stress";
+            const bool stressScene=shadows::interactiveSceneIds().at(static_cast<std::size_t>(scene_))=="dense-stress";
             if (stressScene && ImGui::Button("Run stress benchmark for current method",{-1,0})) {
                 auto test=options_;
                 test.scene="dense-stress";
@@ -305,7 +306,7 @@ class ShadowsApplication final : public gfx::research::Application {
         if (ImGui::BeginTabBar("Sections")) {
         if (ImGui::BeginTabItem("Scene")) {
         if(ImGui::CollapsingHeader("Scene and population",ImGuiTreeNodeFlags_DefaultOpen)){
-        const auto ids = shadows::sceneIds();
+        const auto ids = shadows::interactiveSceneIds();
         if (ImGui::BeginCombo("Scene", ids.at(std::size_t(scene_)).c_str())) {
             for (std::size_t i = 0; i < ids.size(); ++i) {
                 if (ImGui::Selectable(ids[i].c_str(), int(i) == scene_)) scene_ = int(i);
@@ -331,7 +332,7 @@ class ShadowsApplication final : public gfx::research::Application {
         }
         }
         ImGui::EndTabItem(); }
-        const auto ids = shadows::sceneIds();
+        const auto ids = shadows::interactiveSceneIds();
         const bool stress = ids[std::size_t(scene_)] == "dense-stress";
         const auto method = shadows::Method(method_);
         const char* views[] = {"Shaded", "Visibility", "Filter radius / support", "Filter parameter"};
@@ -708,7 +709,7 @@ class ShadowsApplication final : public gfx::research::Application {
     }
     void updateCamera(const gfx::research::FrameInfo& frame) {
         if (cameraScene_ != scene_ || cameraPreset_ != options_.settings.camera) {
-            camera_.reset(shadows::makeScene(shadows::sceneIds()[std::size_t(scene_)], options_.settings.stressObjects), options_.settings.camera);
+            camera_.reset(shadows::makeScene(shadows::interactiveSceneIds()[std::size_t(scene_)], options_.settings.stressObjects), options_.settings.camera);
             cameraScene_ = scene_;
             cameraPreset_ = options_.settings.camera;
         }
