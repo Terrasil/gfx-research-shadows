@@ -5,10 +5,41 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def dependency_revisions(executable):
+    """Report the dependency tree selected by the same CMake configuration."""
+    directory = ROOT.parent / "gfx-research-base" / "thirdparty"
+    for folder in (executable.parent, executable.parent.parent):
+        cache = folder / "CMakeCache.txt"
+        if cache.is_file():
+            for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("GFX_RESEARCH_BASE_THIRD_PARTY_DIR:PATH="):
+                    directory = Path(line.partition("=")[2])
+                    break
+            break
+    if not directory.is_dir():
+        directory = ROOT / "thirdparty"
+    if not directory.is_dir():
+        return {}
+    revisions = {}
+    for entry in sorted(directory.iterdir()):
+        if not entry.is_dir():
+            continue
+        marker = entry / ".gfx-revision"
+        if marker.is_file():
+            revisions[entry.name] = marker.read_text(encoding="ascii").split()[0]
+        elif (entry / ".git").exists() and shutil.which("git"):
+            revision = subprocess.run(["git", "-C", str(entry), "rev-parse", "HEAD"],
+                                      capture_output=True, text=True, check=False)
+            if revision.returncode == 0:
+                revisions[entry.name] = revision.stdout.strip()
+    return revisions
 
 
 def main():
@@ -35,14 +66,7 @@ def main():
     source_hashes["CMakeLists.txt"] = hashlib.sha256((ROOT / "CMakeLists.txt").read_bytes()).hexdigest()
     executable_hash = hashlib.sha256(args.exe.resolve().read_bytes()).hexdigest()
     version = subprocess.run([str(args.exe.resolve()), "--version"], capture_output=True, text=True, check=True).stdout.strip()
-    dependencies = {}
-    thirdparty = ROOT / "thirdparty"
-    if thirdparty.exists():
-        for dependency in thirdparty.iterdir():
-            if dependency.is_dir():
-                revision = subprocess.run(["git", "-C", str(dependency), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
-                if revision.returncode == 0:
-                    dependencies[dependency.name] = revision.stdout.strip()
+    dependencies = dependency_revisions(args.exe.resolve())
     metadata = {"command": command, "platform": platform.platform(), "python": sys.version,
                 "executable_sha256": executable_hash, "executable_version": version, "dependencies": dependencies,
                 "sha256": source_hashes, "completed": False}
